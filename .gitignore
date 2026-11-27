@@ -1,0 +1,50 @@
+# Virtual environments & dependencies
+.venv/
+venv/
+env/
+ENV/
+.Python
+*.egg-info/
+dist/
+build/
+
+# Python cache & compiled artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Apache Spark & Big Data generated outputs / Parquet Data Lake
+data_lake/
+spark-warehouse/
+metastore_db/
+derby.log
+*.crc
+
+# Nested unrelated repo / scratch directories
+graphify/
+
+# Blocked notebooks (excluded from push per project config)
+src/DSASR_Extension2_AmazonBeauty.ipynb
+src/DSASR_Extension2_ML1M.ipynb
+src/DSASR_Extension2_ML100K.ipynb
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+
+# IDE & OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

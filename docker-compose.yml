@@ -1,0 +1,103 @@
+services:
+  spark-master:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.spark
+      network: host
+    image: dsasr-spark:3.5.3
+    container_name: dsasr-spark-master
+    hostname: spark-master
+    command: >
+      /usr/local/lib/python3.10/site-packages/pyspark/bin/spark-class
+      org.apache.spark.deploy.master.Master
+      --host spark-master
+      --port 7077
+      --webui-port 8080
+    ports:
+      - "8080:8080"   # Spark Master Web UI
+      - "7077:7077"   # Spark Master RPC
+    volumes:
+      - .:/workspace
+    networks:
+      - dsasr-spark-net
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+
+  spark-worker-1:
+    image: dsasr-spark:3.5.3
+    container_name: dsasr-spark-worker-1
+    hostname: spark-worker-1
+    depends_on:
+      - spark-master
+    command: >
+      /usr/local/lib/python3.10/site-packages/pyspark/bin/spark-class
+      org.apache.spark.deploy.worker.Worker
+      --host spark-worker-1
+      --webui-port 8081
+      --cores 2
+      --memory 2G
+      spark://spark-master:7077
+    ports:
+      - "8081:8081"   # Worker 1 Web UI
+    volumes:
+      - .:/workspace
+    networks:
+      - dsasr-spark-net
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+
+  spark-worker-2:
+    image: dsasr-spark:3.5.3
+    container_name: dsasr-spark-worker-2
+    hostname: spark-worker-2
+    depends_on:
+      - spark-master
+    command: >
+      /usr/local/lib/python3.10/site-packages/pyspark/bin/spark-class
+      org.apache.spark.deploy.worker.Worker
+      --host spark-worker-2
+      --webui-port 8082
+      --cores 2
+      --memory 2G
+      spark://spark-master:7077
+    ports:
+      - "8082:8082"   # Worker 2 Web UI
+    volumes:
+      - .:/workspace
+    networks:
+      - dsasr-spark-net
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+
+  spark-notebook:
+    image: dsasr-spark:3.5.3
+    container_name: dsasr-spark-notebook
+    hostname: spark-notebook
+    depends_on:
+      - spark-master
+      - spark-worker-1
+      - spark-worker-2
+    command: >
+      jupyter lab
+      --ip=0.0.0.0
+      --port=8888
+      --no-browser
+      --allow-root
+      --NotebookApp.token=''
+      --NotebookApp.password=''
+      --notebook-dir=/workspace/src
+    ports:
+      - "8888:8888"   # JupyterLab UI
+      - "4040:4040"   # Spark Driver Application UI (Jobs / Stages / DAG)
+    volumes:
+      - .:/workspace
+    networks:
+      - dsasr-spark-net
+    environment:
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_DRIVER_HOST=spark-notebook
+      - JUPYTER_ENABLE_LAB=yes
+
+networks:
+  dsasr-spark-net:
+    driver: bridge

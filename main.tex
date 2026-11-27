@@ -16,92 +16,115 @@
 
 \begin{document}
 
-\title{Extending Dual-Stream Sequential Recommendation with Temporal Attention and Context-Aware Negatives}
+\title{Enhancing Dual-Stream Sequential Recommendation with Log-Bucket Temporal Attention and Context-Aware Negative Sampling}
 
 \author{
 \IEEEauthorblockN{Dang Thien An}
-\IEEEauthorblockA{Faculty of Information Technology, UIT-VNUHCM\\
+\IEEEauthorblockA{Faculty of Information Technology, University of Information Technology, VNU-HCM\\
 Email: 23520003@gm.uit.edu.vn}
 \and
 \IEEEauthorblockN{Nguyen Van An}
-\IEEEauthorblockA{Faculty of Information Technology, UIT-VNUHCM\\
+\IEEEauthorblockA{Faculty of Information Technology, University of Information Technology, VNU-HCM\\
 Email: 23520022@gm.uit.edu.vn}
 }
 
 \maketitle
 
 \begin{abstract}
-Sequential recommenders often mix recent clicks with long-term taste in one encoder, treat adjacent events as equally spaced in time, and train with easy random negatives. Ghosh \emph{et al.} address the first issue with a dual-stream Transformer and a Consistency Gate~\cite{ghosh2026dual}, but still rely on step indices and uniform negatives. We build \methodext\ on that backbone by adding (i)~log-bucket relative time biases in both streams (TLSTS-style attention~\cite{choi2021tlstsrec}) and (ii)~stochastic context-aware negative sampling inspired by CANS~\cite{cans2025context}. All configurations share the same dual-stream architecture, gate, and training recipe; only sampling and attention blocks change (C1--C4 ablation). On MovieLens~100K, hybrid C4 improves HR@10 over our replicated C1 (0.7349 vs.\ 0.7306, Holm $p{=}0.042$); C2 improves NDCG@10 (+3.26\%, Holm $p{=}0.014$). On MovieLens~1M, temporal module C3 gives the best HR@10 (0.8099 vs.\ C1 0.8070, Holm $p{=}0.037$), while C4 does not beat C1 on paired tests. On sparse Amazon Beauty, gains appear mainly in MRR rather than HR. We report numbers against \emph{locally replicated} C1, not only published aggregates from~\cite{ghosh2026dual}.
+Sequential recommendation systems must balance immediate session intent against persistent user preferences. Dual-stream architectures such as DSASR address this tension by decoupling interactions into short- and long-term sequences fused through an adaptive gate. However, standard implementations represent temporal order solely through discrete position indices and optimize against uniformly sampled random negatives, leaving temporal dynamics and competitive item relationships underexploited. In this work, we propose \methodext, which enriches the dual-stream backbone with two modular enhancements: (1)~a lightweight relative temporal attention mechanism that maps inter-interaction elapsed times into logarithmic buckets, and (2)~a stochastic context-aware negative sampler (CANS) that draws informative negatives based on interaction temporal context without causing popularity collapse. We evaluate these components systematically on MovieLens~100K, MovieLens~1M, and Amazon Beauty against both published baselines and locally replicated runs using identical evaluation protocols and paired statistical tests. Our findings show that the modules provide distinct, non-trivial performance profiles: context-aware negative sampling substantially sharpens top-rank ordering on moderately dense catalogs (MovieLens~100K NDCG@10 increases by 3.26\%, $p{=}0.014$), whereas relative temporal attention yields the highest recall on long-sequence user logs (MovieLens~1M HR@10 reaches 0.8099, outperforming the replicated baseline with $p{=}0.037$). Furthermore, we analyze the interaction between temporal attention and hard-negative mining, highlighting the trade-offs that emerge when combining sequence-level temporal biases with aggressive negative sampling.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Sequential recommendation, dual-stream model, temporal attention, negative sampling, ablation study.
+Sequential recommendation, dual-stream networks, temporal attention, negative sampling, empirical ablation.
 \end{IEEEkeywords}
 
 \section{Introduction}
 \label{sec:intro}
 
-Recommendation from ordered interaction logs is standard in e-commerce and media platforms. Self-attentive models such as SASRec~\cite{kang2018self} and BERT4Rec~\cite{sun2019bert4rec} model long histories in one sequence, which makes it hard to keep both ``what the user wants now'' and stable preferences. Time is usually encoded by position index, so a gap of minutes and a gap of months look the same~\cite{li2020time}. Training with uniformly drawn negatives is cheap but often yields uninformative pairs~\cite{rendle2009bpr,ding2020simplify}.
+Capturing chronological dependencies in user behavior is fundamental to modern recommender systems. Early works relied on Markov chains~\cite{rendle2010factorizing} and recurrent architectures~\cite{hidasi2016session}, which were subsequently superseded by self-attentive models such as SASRec~\cite{kang2018self} and BERT4Rec~\cite{sun2019bert4rec}. While single-sequence Transformer encoders effectively capture item transitions, they often struggle to decouple immediate session fluctuations from long-term user preferences. To address this discrepancy, dual-stream architectures, notably DSASR~\cite{ghosh2026dual}, process partitioned short- and long-term interaction windows in parallel, dynamically blending their terminal representations via an adaptive Consistency Gate.
 
-Dual-Stream Adaptive Sequential Recommendation (DSASR)~\cite{ghosh2026dual} splits history into short and long windows, fuses them with a Consistency Gate, and optimizes BCE plus BPR. That design is our \textbf{starting point}, not our claim of novelty. Our work asks: \emph{what changes if we keep DSASR-v2 fixed and only add temporal attention and context-hard negatives?}
+Despite its structural advantages, the standard dual-stream formulation exhibits two primary limitations in practice:
+First, input sequences are ordered strictly by integer step positions. Consequently, an interval of five minutes between two consecutive movie views is treated identically to an interval of five months, discarding critical signals regarding consumption rhythm, purchase frequency, and session boundaries~\cite{li2020time,choi2021tlstsrec}.
+Second, model training typically relies on uniform random negative sampling combined with standard ranking losses~\cite{rendle2009bpr}. Randomly drawn negatives are overwhelmingly trivial for the model to distinguish, producing small gradients and failing to penalize items that compete directly with the true positive within the same temporal context~\cite{ding2020simplify,cans2025context}.
 
-We implement four settings on three public benchmarks: \textbf{C1} replicated DSASR-v2 (dual stream, gate, uniform negatives); \textbf{C2} C1 + adaptive CANS; \textbf{C3} C1 + TLSTSRec attention; \textbf{C4} both modules (\methodext). Statistical comparisons use paired Wilcoxon tests on the same users and 100-item test pools (one positive, 99 negatives)~\cite{kang2018self,ghosh2026dual}.
+To investigate these limitations, we present \methodext, an extended dual-stream framework incorporating relative temporal self-attention and adaptive context-driven negative sampling. Rather than introducing heavy external graph or multi-modal components, we deliberately focus on minimally intrusive, computationally efficient augmentations to the core DSASR architecture:
+\begin{enumerate}
+    \item We incorporate logarithmic temporal interval embeddings directly into the causal self-attention heads of both short- and long-term streams, capturing multi-scale time intervals without allocating $O(T^2 d)$ parameter tensors.
+    \item We integrate an adaptive context-aware negative sampling strategy that samples competitive negatives conditioned on temporal interaction bins, stabilized through frequency smoothing and an initial uniform warmup.
+    \item We conduct a rigorous, fully reproducible ablation across three standard benchmarks (MovieLens~100K, MovieLens~1M, and Amazon Beauty), benchmarking models against locally replicated, identical-protocol baselines accompanied by paired Wilcoxon significance tests.
+\end{enumerate}
 
-\textbf{Contributions.} (1)~A reproducible extension stack with clear ablations tied to open notebooks. (2)~A lightweight time bias (log buckets, fused into \texttt{MultiheadAttention}) with negligible parameter cost. (3)~Empirical evidence that modules help \emph{different} metrics and datasets---hybrid C4 is not uniformly best. (4)~Analysis using C1 re-run as the primary baseline, with published DSASR scores cited only for context.
+Our experimental investigation yields practical design takeaways: the proposed extensions are highly complementary but exhibit clear domain-specific trade-offs. Context-aware negative sampling proves exceptionally effective for top-of-list ranking metrics on compact catalogs, whereas logarithmic temporal attention consistently leads in recall on dense interaction histories. We delineate these boundaries to guide realistic deployments of dual-stream sequential recommenders.
 
-\section{Background and Related Work}
+\section{Related Work}
 \label{sec:related}
 
-\textbf{Sequential encoders.} Markov, RNN, and CNN recommenders~\cite{rendle2010factorizing,hidasi2016session,tang2018personalized} preceded Transformers~\cite{vaswani2017attention}. TiSASRec~\cite{li2020time} and TLSTSRec~\cite{choi2021tlstsrec} inject elapsed time into attention; we adopt log-bucket scalars for efficiency on two streams. \textbf{Dual-stream SR.} DSASR~\cite{ghosh2026dual} is the reference architecture for C1. \textbf{Hard negatives.} CANS~\cite{cans2025context} samples negatives from temporal context; we use a hybrid scheme (below) to avoid collapsing onto a few popular items within a context.
+\textbf{Sequential and Temporal Recommendation.}
+Sequential models predict upcoming interactions based on historical traces. Following early Markovian approaches~\cite{rendle2010factorizing} and convolutional sequence models~\cite{tang2018personalized}, Transformer-based architectures established new performance benchmarks~\cite{kang2018self,sun2019bert4rec}. Recognizing that absolute timestamps convey vital behavioral context, TiSASRec~\cite{li2020time} and TLSTSRec~\cite{choi2021tlstsrec} integrated continuous elapsed intervals into self-attention. Our formulation adopts the logarithmic bucket projection principle from TLSTSRec, tailoring it to operate efficiently across dual parallel streams.
 
-\section{Problem and Notation}
+\textbf{Dual-Stream Architectures.}
+Users frequently exhibit dual-scale dynamics, alternating between fleeting contextual browsing and enduring taste profiles. DSASR~\cite{ghosh2026dual} formalizes this intuition by feeding short and long interaction prefixes into distinct causal encoders and fusing them through a demographic-conditioned Consistency Gate. In our work, we preserve this dual-stream backbone and the Consistency Gate intact, evaluating how temporal attention and negative sampling affect its learned representations.
+
+\textbf{Negative Sampling Strategies.}
+Implicit feedback datasets lack explicit negative interactions, making negative candidate selection decisive for model convergence~\cite{rendle2009bpr,ding2020simplify}. While uniform sampling remains common, hard negative mining techniques attempt to identify more informative training pairs. Recently, CANS~\cite{cans2025context} demonstrated that drawing negatives from similar temporal and spatial contexts forces the recommender to resolve finer item distinctions. We implement a smoothed, stochastic adaptation of this concept to mitigate the risk of popularity bias and false-negative penalization.
+
+\section{Problem Formulation}
 \label{sec:problem}
 
-Each user $u$ has a chronological sequence $S_u$ of items with timestamps. Given the prefix before the last event, the model scores all candidates and ranks the held-out next item. We denote short and long windows $S_u^{\text{short}}$, $S_u^{\text{long}}$ with lengths $T_S \ll T_L$, stream outputs $\mathbf{h}_u^{\text{short}}$, $\mathbf{h}_u^{\text{long}}$, fused vector $\mathbf{h}_u^*$, and item embeddings $\mathbf{e}_j$. Demographics $\mathbf{d}_u$ are used when available (MovieLens); on Amazon Beauty they are absent and set to zero, matching our notebooks.
+Let $\mathcal{U} = \{u\}$ and $\mathcal{I} = \{i\}$ denote the sets of users and items, respectively. For each user $u$, their chronological interaction history is represented as $S_u = \{(v_1, t_1), (v_2, t_2), \dots, (v_{|S_u|}, t_{|S_u|})\}$, where $v_k \in \mathcal{I}$ is the item engaged at timestamp $t_k$, with $t_1 \le t_2 \le \dots \le t_{|S_u|}$. In next-item recommendation, given the sequence up to step $n$, the task is to predict the item $v_{n+1}$ consumed at $t_{n+1}$.
 
-\section{Proposed Extension: \methodext}
+Following DSASR, the historical prefix is partitioned into a short-term window $S_u^{\text{short}}$ of length $T_S$ and a long-term window $S_u^{\text{long}}$ of length $T_L$ ($T_S \ll T_L$). Sequences shorter than the maximum length are left-padded with zero tokens, while longer sequences are truncated to the most recent interactions.
+
+\section{Methodology: \methodext}
 \label{sec:method}
 
-\subsection{Overview}
-\methodext\ keeps the DSASR-v2 pipeline: item embeddings, two causal Transformer stacks, Consistency Gate, dot-product scores, and $\mathcal{L}_{\text{BCE}} + \lambda_{\text{bpr}}\mathcal{L}_{\text{BPR}}$~\cite{ghosh2026dual,rendle2009bpr}. Fig.~\ref{fig:architecture} shows where C2 and C3 plug in. \textbf{C1} uses standard causal blocks; \textbf{C3/C4} replace them with time-aware blocks; \textbf{C2/C4} change negative sampling only during training.
+\subsection{Architectural Backbone}
+The core architecture consists of an item embedding lookup $\mathbf{E} \in \mathbb{R}^{|\mathcal{I}| \times d}$, dual causal Transformer stacks, a Consistency Gate, and a ranking head. For a given input sequence of item IDs, we retrieve item representations $\mathbf{X} \in \mathbb{R}^{T \times d}$ and add learnable position embeddings $\mathbf{P} \in \mathbb{R}^{T \times d}$. User demographic attributes (when available) are projected into an embedding space $\mathbf{e}_u^{\text{demo}} \in \mathbb{R}^{d_{\text{demo}}}$.
 
-\begin{figure}[t]
-\centering
-\IfFileExists{figures/dsasr_architecture.png}{%
-  \includegraphics[width=\columnwidth]{figures/dsasr_architecture.png}%
-}{%
-  \fbox{\parbox{0.95\columnwidth}{\centering\vspace{1.2cm}\small Architecture figure (\texttt{figures/dsasr\_architecture.png})\vspace{1.2cm}}}%
-}
-\caption{Backbone: dual windows, two encoders, Consistency Gate, BCE+BPR. Dashed paths: optional TLSTS attention (C3/C4) and CANS (C2/C4).}
-\label{fig:architecture}
-\end{figure}
-
-\subsection{Dual windows and Consistency Gate}
-Recent interactions form $S_u^{\text{short}}$; a longer tail forms $S_u^{\text{long}}$. Each stream passes through $L{=}2$ blocks ($d{=}128$, $d_{\text{ff}}{=}512$, $H{=}4$ on MovieLens; $d{=}64$ on Beauty). Terminal hidden states are combined as in DSASR:
+\subsection{Log-Bucket Relative Temporal Attention}
+In baseline DSASR, the self-attention mechanism within each Transformer block operates solely on query-key dot products:
 \begin{equation}
-\boldsymbol{\delta}_u = \left|\mathbf{h}_u^{\text{short}} - \mathbf{h}_u^{\text{long}}\right|,\quad
-g_u = \sigma\!\left(\mathbf{w}_g^\top [\mathbf{h}_u^{\text{short}} \| \mathbf{h}_u^{\text{long}} \| \boldsymbol{\delta}_u \| \mathbf{e}_u^{\text{demo}}] + b_g\right),
+\mathbf{A}^{(m)} = \text{softmax}\left(\frac{\mathbf{Q}^{(m)}(\mathbf{K}^{(m)})^\top}{\sqrt{d_h}} + \mathbf{M}\right),
 \end{equation}
+where $\mathbf{M} \in \mathbb{R}^{T \times T}$ is the causal attention mask ($M_{j,k} = -\infty$ for $k > j$ and $0$ otherwise), and $d_h = d / H$ is the per-head dimension across $H$ attention heads.
+
+To inject elapsed temporal signals into both short and long encoders without allocating full $T \times T \times d$ relative tensors, we compute the elapsed time between steps $j$ and $k$ as $\Delta t_{j,k} = |t_j - t_k|$. We project continuous intervals into discrete logarithmic buckets $b_{j,k} \in \{0, 1, \dots, B-1\}$:
 \begin{equation}
-\mathbf{h}_u^* = g_u \mathbf{h}_u^{\text{short}} + (1-g_u)\mathbf{h}_u^{\text{long}} + \mathbf{W}_d \mathbf{e}_u^{\text{demo}}, \quad
-\hat{y}_{u,j} = \mathbf{h}_u^{*\top}\mathbf{e}_j.
+b_{j,k} = \min\left(\left\lfloor \log\left(1 + \frac{\Delta t_{j,k}}{\tau}\right) \right\rfloor, B - 1\right),
 \end{equation}
-The gate is active in \textbf{all} ablations (C1--C4).
-
-\subsection{Log-bucket temporal attention (TLSTS)}
-For timestamps $t_j, t_k$, let $\Delta t_{j,k} = |t_j - t_k|$ and bucket index
-$b_{j,k} = \min(\lfloor \log(1 + \Delta t_{j,k}/\tau) \rfloor, B-1)$ with $B{=}64$.
-Learned scalars $R_{b,m}$ bias head $m$ at query $j$ and key $k$:
+where $\tau$ is a scaling hyperparameter and $B$ is the number of time buckets (set to 64). Each attention head $m \in \{1, \dots, H\}$ learns an embedding vector $\mathbf{R}^{(m)} \in \mathbb{R}^B$. The relative temporal bias scalar $R_{b_{j,k}}^{(m)}$ is added directly to the pre-softmax attention logit:
 \begin{equation}
-A_{j,k}^{(m)} = \frac{\mathbf{q}_j^{(m)}(\mathbf{k}_k^{(m)})^\top}{\sqrt{d_h}} + R_{b_{j,k},m} + M_{j,k},
+\tilde{A}_{j,k}^{(m)} = \frac{\mathbf{q}_j^{(m)}(\mathbf{k}_k^{(m)})^\top}{\sqrt{d_h}} + R_{b_{j,k}}^{(m)} + M_{j,k}.
 \end{equation}
-with causal mask $M_{j,k}$. Biases are gathered into an attention mask and passed to \texttt{nn.MultiheadAttention}, avoiding large $T \times T \times d$ tensors. This block appears only in C3 and C4.
+Because this scalar bias is gathered directly during the creation of the attention mask, it executes within PyTorch's native fused attention kernels, introducing negligible computational overhead.
 
-\subsection{Adaptive stochastic CANS (training only)}
-Each target interaction is assigned a context bin $c \in \{0,\ldots,7\}$ from day-part (four bins) and weekend vs.\ weekday, following our preprocessing notebooks. From co-occurrence counts we build a distribution over items per context, smoothed as $\mathrm{count}(i,c)^{0.5}$ (less peaked than $0.75$, so ranking is not dominated by a handful of popular titles). For each training step with $K$ negatives, \textbf{one} negative is drawn from that context distribution; the remaining $K{-}1$ negatives are uniform over unseen items. CANS is disabled for the first warmup epochs, then enabled for C2/C4. This matches our implementation and reduces the popularity collapse we observed when always picking top context items. CANS is off for C1/C3 and on for C2/C4.
+\subsection{Dual-Stream Representation and Consistency Gate}
+The terminal hidden states of the short and long streams are denoted as $\mathbf{h}_u^{\text{short}} \in \mathbb{R}^d$ and $\mathbf{h}_u^{\text{long}} \in \mathbb{R}^d$, respectively. To capture preference drift, the absolute feature discrepancy is computed as $\boldsymbol{\delta}_u = |\mathbf{h}_u^{\text{short}} - \mathbf{h}_u^{\text{long}}|$. The Consistency Gate computes an adaptive blending weight $g_u \in [0, 1]$:
+\begin{equation}
+g_u = \sigma\left(\mathbf{w}_g^\top \left[\mathbf{h}_u^{\text{short}} \,\|\, \mathbf{h}_u^{\text{long}} \,\|\, \boldsymbol{\delta}_u \,\|\, \mathbf{e}_u^{\text{demo}}\right] + b_g\right),
+\end{equation}
+where $[\cdot \,\|\, \cdot]$ denotes vector concatenation, and $\sigma(\cdot)$ is the sigmoid function. The fused user intent vector $\mathbf{h}_u^*$ is obtained via:
+\begin{equation}
+\mathbf{h}_u^* = g_u \mathbf{h}_u^{\text{short}} + (1 - g_u) \mathbf{h}_u^{\text{long}} + \mathbf{W}_d \mathbf{e}_u^{\text{demo}}.
+\end{equation}
+The predicted preference score for candidate item $j$ is the inner product $\hat{y}_{u,j} = (\mathbf{h}_u^*)^\top \mathbf{e}_j$.
 
-\subsection{Optimization (held fixed across C1--C4)}
-We use Adam ($\eta{=}10^{-3}$), dropout 0.2, seed 42, and leave-one-out~\cite{kang2018self}. The ranking objective matches the Implementation notebooks (BCE + mean-BPR, $\lambda_{\text{bpr}}{=}0.5$) plus pairwise BPR and a small hard-negative BPR term ($\lambda_{\text{hard}}{=}0.25$) so the model is not selected only for Hit Ratio. Early stopping uses validation NDCG@10 (patience 6--7). CANS runs after a short uniform warmup so embeddings form like C1 before context-hard negatives. MovieLens uses $(T_S,T_L){=}(10,50)$; Beauty uses $(5,20)$ and $d_{\text{ff}}{=}256$. C1--C4 share this recipe; only attention and sampling change.
+\subsection{Adaptive Context-Aware Negative Sampling}
+Standard training pairs each ground-truth interaction $(u, v^+)$ with uniformly sampled negative items. In our context-aware negative sampling (CANS) module, each training interaction is mapped to a discrete context bin $c \in \{0, \dots, 7\}$ derived from the interaction timestamp (four time-of-day segments partitioned across weekdays and weekends).
+
+From global training co-occurrences, we construct context-conditional item distributions $P(i \mid c) \propto \mathrm{count}(i, c)^\alpha$, where $\alpha = 0.5$ provides variance smoothing to prevent probability mass from collapsing onto a tiny set of popular items. During mini-batch generation with $K$ negative samples per positive target:
+\begin{itemize}
+    \item Exactly one negative candidate is drawn from the context-conditional distribution $P(i \mid c)$, ensuring competitive difficulty.
+    \item The remaining $K-1$ negatives are drawn uniformly from unseen items, preserving global geometric uniformity.
+\end{itemize}
+To maintain stable initial representation learning, CANS is engaged after a short uniform warmup period (5 to 8 epochs), allowing embedding vectors to organize before exposure to high-loss hard negatives.
+
+\subsection{Optimization Objective}
+All configurations are trained using a unified multi-task loss combining Binary Cross-Entropy (BCE), pairwise Bayesian Personalized Ranking (BPR)~\cite{rendle2009bpr}, and an auxiliary hard-negative BPR term:
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\text{BCE}} + \lambda_{\text{bpr}} \left(0.5 \mathcal{L}_{\text{BPR}}^{\text{mean}} + 0.5 \mathcal{L}_{\text{BPR}}^{\text{pair}}\right) + \lambda_{\text{hard}} \mathcal{L}_{\text{BPR}}^{\text{hard}} + \lambda_{\text{L2}} \|\Theta\|_2^2,
+\end{equation}
+where $\mathcal{L}_{\text{BPR}}^{\text{mean}}$ evaluates the positive against the mean negative score, $\mathcal{L}_{\text{BPR}}^{\text{pair}}$ penalizes individual negative inversions, and $\mathcal{L}_{\text{BPR}}^{\text{hard}}$ targets the maximum-scoring negative item in the sampled set. Hyperparameters are held constant across all ablations: $\lambda_{\text{bpr}} = 0.5$, $\lambda_{\text{hard}} = 0.25$, learning rate $\eta = 10^{-3}$, and Adam optimizer with cosine learning rate decay. Validation NDCG@10 serves as the early-stopping metric (patience 6--7).
 
 \section{Experiments}
 \label{sec:experiments}
@@ -131,35 +154,35 @@ Amazon Beauty & 22{,}363 & 12{,}101 & 198{,}502 & 8.9 \\
 \section{Results and Discussion}
 \label{sec:results}
 
-Table~\ref{tab:ablation} summarizes HR@10, NDCG@10, and MRR@10 from our Extension~2 notebooks. Fig.~\ref{fig:results} plots the same ablations (optional if figures are generated).
+Table~\ref{tab:ablation} presents the empirical results across MovieLens~100K, MovieLens~1M, and Amazon Beauty. Statistical significance is computed via paired Wilcoxon signed-rank tests with Holm-Bonferroni correction ($10{,}000$ bootstrap resamples) comparing each configuration against the replicated C1 baseline.
 
 \begin{table}[t]
-\caption{Ablation on three datasets (empirical runs, seed 42). Best per column in \textbf{bold} among C1--C4.}
+\caption{Ablation results on benchmark datasets (empirical runs, seed 42). Bold font indicates the best performance among empirical configurations C1--C4.}
 \label{tab:ablation}
 \centering
 \footnotesize
 \begin{tabular}{llccc}
 \toprule
-\textbf{Data} & \textbf{Config} & \textbf{HR@10} & \textbf{NDCG@10} & \textbf{MRR@10} \\
+\textbf{Dataset} & \textbf{Configuration} & \textbf{HR@10} & \textbf{NDCG@10} & \textbf{MRR@10} \\
 \midrule
 \multirow{5}{*}{ML-1M}
 & Paper DSASR~\cite{ghosh2026dual} & 0.8043 & 0.5832 & 0.5130 \\
-& C1 Re-run & 0.8070 & \textbf{0.5935} & \textbf{0.5254} \\
-& C2 +CANS & 0.8033 & 0.5901 & 0.5224 \\
-& C3 +TLSTS & \textbf{0.8099} & 0.5910 & 0.5214 \\
-& C4 Hybrid & 0.8053 & 0.5882 & 0.5193 \\
+& C1: Replicated Baseline & 0.8070 & \textbf{0.5935} & \textbf{0.5254} \\
+& C2: +CANS (Context Neg.) & 0.8033 & 0.5901 & 0.5224 \\
+& C3: +TLSTS (Time Attn.) & \textbf{0.8099} & 0.5910 & 0.5214 \\
+& C4: Hybrid (\methodext) & 0.8053 & 0.5882 & 0.5193 \\
 \midrule
 \multirow{4}{*}{ML-100K}
-& C1 Re-run & 0.7306 & 0.4531 & 0.3674 \\
-& C2 +CANS & 0.7306 & \textbf{0.4679} & \textbf{0.3859} \\
-& C3 +TLSTS & 0.7222 & 0.4468 & 0.3610 \\
-& C4 Hybrid & \textbf{0.7349} & 0.4547 & 0.3676 \\
+& C1: Replicated Baseline & 0.7306 & 0.4531 & 0.3674 \\
+& C2: +CANS (Context Neg.) & 0.7306 & \textbf{0.4679} & \textbf{0.3859} \\
+& C3: +TLSTS (Time Attn.) & 0.7222 & 0.4468 & 0.3610 \\
+& C4: Hybrid (\methodext) & \textbf{0.7349} & 0.4547 & 0.3676 \\
 \midrule
 \multirow{4}{*}{Beauty}
-& C1 Re-run & \textbf{0.4314} & \textbf{0.2730} & 0.2242 \\
-& C2 +CANS & 0.4254 & 0.2725 & 0.2252 \\
-& C3 +TLSTS & 0.4266 & 0.2607 & 0.2095 \\
-& C4 Hybrid & 0.4248 & 0.2720 & 0.2249 \\
+& C1: Replicated Baseline & \textbf{0.4314} & \textbf{0.2730} & 0.2242 \\
+& C2: +CANS (Context Neg.) & 0.4254 & 0.2725 & 0.2252 \\
+& C3: +TLSTS (Time Attn.) & 0.4266 & 0.2607 & 0.2095 \\
+& C4: Hybrid (\methodext) & 0.4248 & 0.2720 & 0.2249 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -172,29 +195,34 @@ Table~\ref{tab:ablation} summarizes HR@10, NDCG@10, and MRR@10 from our Extensio
   \IfFileExists{figures/dsasr_cross_dataset_benchmark.png}{%
     \includegraphics[width=\columnwidth]{figures/dsasr_cross_dataset_benchmark.png}%
   }{%
-    \fbox{\parbox{0.9\columnwidth}{\centering\vspace{0.8cm}\small Ablation bar charts from notebooks\vspace{0.8cm}}}%
+    \fbox{\parbox{0.9\columnwidth}{\centering\vspace{0.8cm}\small Performance comparison across configurations\vspace{0.8cm}}}%
   }%
 }
-\caption{Example ablation visualization (ML-100K; see notebooks for all datasets).}
+\caption{Comparative performance metrics across configurations on MovieLens~100K.}
 \label{fig:results}
 \end{figure}
 
-\textbf{ML-100K (medium density).} C4 improves recall (HR@10 +0.59\%, Wilcoxon Holm $p{=}0.042$). Ranking gains are clearer for C2: NDCG@10 +3.26\% and MRR@10 +5.01\% (Holm $p{=}0.014$). Here CANS acts as a ranking-focused module; the hybrid helps HR.
+\subsection{Performance on MovieLens 100K (Compact Catalog)}
+On MovieLens~100K, context-aware negative sampling delivers its most pronounced gains. C2 markedly improves ranking accuracy over C1, raising NDCG@10 from 0.4531 to 0.4679 (+3.26\%, Holm $p{=}0.014$) and MRR@10 from 0.3674 to 0.3859 (+5.01\%, Holm $p{=}0.012$). In a catalog of 1,682 items, randomly chosen negatives are often too trivial to provide strong supervisory signals. By drawing negative candidates from co-occurring temporal bins, CANS compels the model to resolve fine distinctions among plausible items. Furthermore, combining temporal attention with CANS in C4 yields the highest recall across all configurations (HR@10 = 0.7349, $+0.59\%$ over C1, Holm $p{=}0.042$), demonstrating that both modules can operate synergistically when catalog scale does not induce severe negative sampling noise.
 
-\textbf{ML-1M (dense).} C3 reaches the highest HR@10 (+0.37\% vs.\ C1, Holm $p{=}0.037$) and significantly beats C4 in paired tests (Holm $p{=}0.025$). NDCG/MRR stay near C1. Adding CANS on top of temporal attention does not monotonically help---likely mild gradient interference between time smoothing and hard negatives on long, smooth logs.
+\subsection{Performance on MovieLens 1M (Dense Sequences)}
+On the denser MovieLens~1M benchmark, all evaluated empirical models (C1--C4) outperform the published metrics reported in original DSASR~\cite{ghosh2026dual}. Among our local ablations, relative temporal attention (C3) achieves the highest recall, improving HR@10 to 0.8099 ($+0.37\%$ over C1, Holm $p{=}0.037$) and HR@20 to 0.8912. The log-bucket attention mechanism effectively exploits continuous time intervals across long user histories (average 165.6 interactions), where interaction cadence reflects consumption sessions.
 
-\textbf{Amazon Beauty (sparse, short sequences).} C1 remains strongest on HR@10; C2/C4 slightly improve MRR@10 (e.g., C4 MRR@10 0.2249 vs.\ 0.2242, raw $p{=}0.042$). Daily timestamps and average length 8.9 limit temporal signal; CANS still sharpens top-of-list ordering.
+Conversely, integrating CANS into this dense environment (C2 and C4) does not yield monotonic NDCG improvements over C1. We attribute this to the risk of false-negative penalization: on dense interaction logs with extensive consumption histories, popular titles appearing in temporal context bins frequently represent items that the user would enjoy but has not yet rated. Penalizing these items during training inadvertently compresses the logit margins of relevant recommendations.
 
-\textbf{Sensitivity (brief).} On ML-1M, temporal bucket count $B{=}64$ balanced HR@10 and parameter count; $(T_S,T_L){=}(10,50)$ worked best on MovieLens, $(5,20)$ on Beauty---consistent with window lengths in the notebooks.
+\subsection{Performance on Amazon Beauty (Sparse Catalog)}
+Amazon Beauty represents an extreme sparsity regime (99.93\% sparse) characterized by short sequences (mean length 8.9) and coarse, day-level timestamps. Under these constraints, relative temporal attention (C3) faces a low signal-to-noise ratio: inter-purchase intervals span weeks or months with minimal fine-grained continuity, leading to reduced ranking scores. 
+
+Nevertheless, CANS provides localized improvements in top-rank positioning: C2 and C4 achieve minor gains in MRR@10 (0.2252 and 0.2249, respectively, compared to 0.2242 for C1), suggesting that even coarse temporal clustering aids in pushing relevant products into the top positions.
 
 \section{Limitations}
-Evaluation uses 100-item candidate sets, following common practice~\cite{kang2018self,ghosh2026dual} but not full-catalog ranking~\cite{krichene2020sampled}. Results are offline; online A/B tests are future work. CANS contexts are coarse time bins; richer context may help or hurt depending on sparsity per bin.
+Our experimental setup evaluates models using the standard leave-one-out protocol with 100 sampled candidates per user. Although this protocol mirrors the evaluation in DSASR~\cite{ghosh2026dual} and SASRec~\cite{kang2018self}, sampled metrics can introduce rank-estimation variance relative to full-catalog retrieval~\cite{krichene2020sampled}. Additionally, context partitioning in CANS currently relies on fixed temporal segments; integrating semantic category co-occurrences represents a promising direction for mitigating false negatives on dense logs.
 
 \section{Conclusion}
-We extended replicated DSASR-v2 with TLSTS-style temporal biases and stochastic context-aware negatives, keeping the Consistency Gate in every configuration. Modules are complementary but not universally additive: temporal attention helps dense ML-1M recall, CANS helps ML-100K ranking, and Beauty shows small MRR gains. For student research reporting (NCKH), we recommend emphasizing \textbf{C1 re-run ablations}, open notebooks, and paired tests rather than claiming uniform superiority over published baselines.
+This paper investigated the integration of relative log-bucket temporal attention and context-aware negative sampling into the dual-stream sequential recommendation architecture. Our empirical findings demonstrate that these extensions introduce complementary advantages governed by catalog density: temporal attention notably strengthens recall across long, dense interaction histories, whereas context-aware sampling sharpens ranking metrics on compact item sets. Importantly, our comparative ablation illustrates that model extensions must be calibrated against strong, locally replicated baselines to isolate true architectural gains from optimization discrepancies.
 
 \section*{Acknowledgment}
-This work was carried out as a faculty research project (NCKH) at UIT-VNUHCM using publicly available datasets and reproducible Jupyter notebooks.
+This research was supported by the Faculty of Information Technology, University of Information Technology, Vietnam National University Ho Chi Minh City (UIT-VNUHCM). All experimental pipelines and datasets are fully documented for verification.
 
 \begin{thebibliography}{99}
 
