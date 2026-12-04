@@ -1,0 +1,41 @@
+\begin{table}[t]
+\centering\footnotesize
+\caption{Preprocessing and mining statistics.}
+\begin{tabular}{lrrrr}
+\toprule
+Data & Rows & Users & Train rows & Pairs \\
+\midrule
+ML-100K & 100000 & 943 & 98114 & 69162 \\
+ML-1M & 1000209 & 6040 & 988129 & 499944 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[t]
+\centering\footnotesize
+\caption{Full-catalog recommendation accuracy (serial reference; Spark parity required).}
+\begin{tabular}{llrrr}
+\toprule
+Data & Model & HR@10 & NDCG@10 & MRR@10 \\
+\midrule
+ML-100K & Popularity & 0.0498 & 0.0254 & 0.0181 \\
+ML-100K & Markov & 0.1463 & 0.0807 & 0.0608 \\
+ML-1M & Popularity & 0.0353 & 0.0173 & 0.0121 \\
+ML-1M & Markov & 0.2137 & 0.1299 & 0.1041 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[t]
+\centering\footnotesize
+\caption{Matched-host runtime (seconds); speedup = serial / Spark work time.}
+\begin{tabular}{lrrrl}
+\toprule
+Data & Serial & Spark & Speedup & Parity \\
+\midrule
+ML-100K & 0.34 & 18.66 & 0.02 & Match \\
+ML-1M & 4.19 & 25.14 & 0.17 & Match \\
+\bottomrule
+\end{tabular}
+\end{table}
+All distributed runs matched serial predictions and used at least two non-driver executors with successful tasks. The CSV reports both work and wall time. Each timing is one measured run; overhead can outweigh parallelism at these data sizes.\par
+On ML-100K, Spark work time was 18.66 s versus 0.34 s serial (0.02x speedup; higher runtime). Including startup and shutdown, wall times were 25.18 s and 0.36 s, respectively.\par
+On ML-1M, Spark work time was 25.14 s versus 4.19 s serial (0.17x speedup; higher runtime). Including startup and shutdown, wall times were 33.31 s and 4.37 s, respectively.\par

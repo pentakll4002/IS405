@@ -48,3 +48,24 @@ src/DSASR_Extension2_ML100K.ipynb
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Dataset and redistribution restrictions
+/dataset/
+/src/ml-100k/
+/src/ml-1m/
+/src/beauty.json.gz
+
+# Local runtime files
+.venv/
+__pycache__/
+*.zip
+*.env
+.env.*
+results/worker*/
+results/events/
+results/cluster_logs/
+
+# Raw local evidence and credentials
+screenshots/
+*.pem
+*.key
