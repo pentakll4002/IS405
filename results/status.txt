@@ -1,0 +1,1 @@
+COMPLETE: Spark parity and two-executor evidence verified.

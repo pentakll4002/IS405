@@ -1,0 +1,118 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T5,T1]{fontenc}
+\usepackage{amsmath,amssymb,booktabs,url,graphicx}
+\usepackage[hidelinks]{hyperref}
+\usepackage{balance}
+\title{Distributed Sequential Recommendation with Apache Spark: Item-Transition Mining and Dual-Stream Neural Extensions}
+\author{\IEEEauthorblockN{{\fontencoding{T5}\selectfont Bùi Thiên An \quad Đặng Thiên Ân}}\IEEEauthorblockA{University of Information Technology, VNU-HCM\\IS405 -- Big Data Course Project}}
+\begin{document}
+\maketitle
+\begin{abstract}
+Sequential recommendation exploits chronological interaction logs to predict the next item a user may consume. This course project develops a serial and an Apache Spark implementation of popularity-based and first-order item-transition recommendation, with identical preprocessing, chronological holdouts, candidate catalogs and deterministic tie-breaking. The Spark implementation partitions histories, aggregates item and transition frequencies, and distributes ranking through a keyed join. Matched serial and distributed experiments on MovieLens 100K and 1M show that transition mining improves full-catalog HR@10 from 0.0498 to 0.1463 and from 0.0353 to 0.2137, respectively. The two-worker Spark cluster reproduced both prediction digests, with 60 successful tasks on each executor per dataset. Spark work times were 18.66 and 25.14 s, versus 0.34 and 4.19 s serial, respectively. We additionally document prior dual-stream adaptive sequential recommendation (DSASR) experiments with context-aware negative sampling and temporal attention as a separate, sampled-candidate evaluation. The distinction between mining quality and execution scalability prevents misleading comparisons across protocols. The observed runtime penalty narrows with dataset size, but no speedup is demonstrated.
+\end{abstract}
+\begin{IEEEkeywords}
+Big data, Apache Spark, distributed mining, sequential recommendation, Markov transition, DSASR
+\end{IEEEkeywords}
+\section{Introduction}
+Interaction logs in movie and e-commerce platforms are naturally ordered sequences. As their volume grows, generating histories, estimating transition patterns, and ranking candidates can become costly on one machine. Sequential recommendation differs from static popularity ranking because recent consumption can indicate a user's next action. Existing neural sequential recommenders such as SASRec~\cite{sasrec} and DSASR~\cite{dsasr} learn richer representations of user histories. Their complexity, however, is distinct from the question of distributing the data-mining computation.
+
+This project addresses both aspects. Its course-specific contribution is an executable distributed mining experiment with identical serial and parallel algorithms, designed to measure both recommendation effectiveness and execution performance. It also retains the team's prior DSASR extension study as a neural-model investigation. The research questions are: (RQ1) does first-order item-transition mining improve full-catalog next-item recommendation over popularity? (RQ2) can Spark reproduce the serial predictions while executing tasks on separate executors, and what runtime trade-off is observed? (RQ3) what descriptive patterns are present in the historical DSASR ablation results? RQ3 is secondary and does not constitute distributed neural training.
+
+\section{Data and Problem Formulation}
+Let $S_u=((i_1,t_1),\ldots,(i_n,t_n))$ denote a user's interactions in non-decreasing timestamp order. Given the observed prefix, the objective is to rank unseen candidate items and identify $i_n$ among the top $K$. MovieLens 100K and 1M~\cite{movielens} provide user IDs, movie IDs, explicit ratings and UNIX timestamps. We treat valid interactions as implicit positives, rather than predict rating values. The two data sizes permit a modest scale comparison; they do not constitute evidence of production-scale or multi-host performance.
+
+The preprocessing implementation validates numeric fields, positive identifiers, finite ratings in $[1,5]$ and non-negative timestamps. For each user--item pair, the most recent timestamp is retained. Histories are ordered by timestamp, then numeric item ID for ties. Users with fewer than five distinct interactions are excluded. The final interaction is held out for testing, the penultimate for validation and the remaining prefix for training. The observed validation item becomes part of the test input but is never used in estimating the global counts. Items outside the training catalog are counted as misses, rather than removed from the denominator. The protocol is a per-user chronological holdout, not a global time cutoff; future work should assess global time leakage across users.
+
+\section{Mining Methods}
+\subsection{Popularity baseline}
+For training history $T_u=S_u[:-2]$ (with timestamps omitted), the global popularity is
+\begin{equation} P(i)=\sum_u\sum_{j=1}^{|T_u|}\mathbf{1}[T_{u,j}=i].\end{equation}
+Candidates are ordered by descending count, with ascending numeric ID as a deterministic tie-breaker. All items already observed in the test input history are excluded. The first $K$ remaining candidates form the recommendation list.
+
+\subsection{First-order item-transition model}
+The first-order model estimates pair counts from adjacent items within training histories:
+\begin{equation} C(a,b)=\sum_u\sum_{j=1}^{|T_u|-1}\mathbf{1}[T_{u,j}=a,T_{u,j+1}=b].\end{equation}
+For a last observed item $a$, the maximum-likelihood transition probability is
+\begin{equation} \widehat p(b\mid a)=\frac{C(a,b)}{\sum_{b'}C(a,b')}\end{equation}
+when the denominator is nonzero. Ranking by $C(a,b)$ is equivalent to ranking by this probability for fixed $a$. We prioritize candidates with positive transition counts, break ties by training popularity and item ID, exclude seen items, then fill remaining positions with the popularity list. If the last item has no outgoing transitions, the method reduces to the popularity baseline. This is a simple item-level Markov model rather than a learned neural sequence model; it ignores all context except the final observed item.
+
+\subsection{Parallel and distributed implementation}
+Apache Spark~\cite{spark} uses RDD transformations to implement the same procedure as the serial Python reference. The execution DAG consists of the following stages:
+\begin{enumerate}
+\item Ingest text and parse records in partitions; count valid records.
+\item Key by user, shuffle with \texttt{groupByKey}, deduplicate and sort each history in parallel, and cache eligible histories.
+\item Emit $(i,1)$ and $((a,b),1)$ from training prefixes. \texttt{reduceByKey} combines counts locally and merges them across partitions. The transition table remains distributed.
+\item Group transition counts by source item and sort neighbors on executors. Collect only the compact global popularity ordering and broadcast it to executors.
+\item Key test histories by their final observed item and perform \texttt{leftOuterJoin} with transition neighbors. Executor tasks perform candidate filtering and top-$K$ ranking for both methods. Collect the per-user top-$K$ lists and ranks for deterministic evaluation and checksum verification.
+\end{enumerate}
+The serial version performs equivalent counts with Python dictionaries and counters. For $N$ interactions and $U$ users, counting after ordering requires $O(N)$ operations; sorting histories costs $O(\sum_u n_u\log n_u)$, and sorting distinct transition neighbors adds costs depending on their out-degrees. Spark parallelizes these operations at the expense of shuffle, serialization, scheduling and startup overhead. Memory on the driver scales with the item catalog and $O(UK)$ output, not the full transition table. Heavy user or item keys can create skew; no claim of linear scaling is made.
+
+\section{Experimental Protocol}
+The course pipeline uses $K=10$, the full training-item catalog, and one test target per eligible user. For target rank $r_u$ (infinity if absent),
+\begin{align}
+\mathrm{HR@K}&=\tfrac1U\sum_u\mathbf{1}[r_u\leq K],\\
+\mathrm{NDCG@K}&=\tfrac1U\sum_u\frac{\mathbf{1}[r_u\leq K]}{\log_2(r_u+1)},\\
+\mathrm{MRR@K}&=\tfrac1U\sum_u\frac{\mathbf{1}[r_u\leq K]}{r_u}.
+\end{align}
+Terms for absent targets are defined as zero. No random candidate sampling is used in this experiment. The input-file SHA-256 and deterministic prediction SHA-256 over all users, rankings and targets, together with counts and metrics, must match between serial and Spark runs.
+
+The tested standalone environment is Spark 3.5.3, Python 3.11 and Java 11, using one master and two worker processes on the same WSL host, two cores and 2 GB worker memory each, one 1 GB executor per worker, and eight partitions. The runner records the actual Spark version, master URI, application ID, partition count and successful tasks by executor from event logs. It checks that at least two non-driver executors completed tasks. The configuration is a single physical host with distinct worker processes, not a multi-machine benchmark. For matched-host comparisons we record materialized work time (preprocessing, mining, ranking/evaluation) and wall time including Spark startup and shutdown. Speedup is serial work time divided by Spark work time. We report the matched reference run saved in the results archive for each configuration. A later demonstration run is not pooled with these timings; additional repetitions are needed to estimate uncertainty.
+
+\section{Results and Discussion}
+\input{results/course_tables.tex}
+\subsection{Recommendation quality}
+The matched serial and Spark results support RQ1: transition counts improve all three metrics compared with global popularity on both MovieLens datasets. On ML-100K, HR@10 is 0.1463 for the transition model compared with 0.0498 for popularity; on ML-1M the corresponding values are 0.2137 and 0.0353. The finding is consistent with recent-item dependence being useful in these logs, but does not establish a causal explanation. Three ML-100K and two ML-1M test targets are absent from the training catalog and count as misses. The full-catalog setup is intentionally harder than sampled-candidate evaluation.
+
+\subsection{Distributed performance}
+Both engines produced identical SHA-256 prediction digests and preprocessing counts for each dataset, supporting RQ2 for the tested inputs. The reference applications (IDs ending in 145828-0000 and 145900-0001) recorded 120 successful tasks apiece, split evenly across two non-driver executors. Each application used eight sequence partitions. This establishes distributed execution on two worker processes rather than a local-only Spark run. Figure~\ref{fig:timing} summarizes the measured work time.
+
+Spark was 54.76 times slower on ML-100K and 5.99 times slower on ML-1M; the serial-to-Spark speedup was 0.018 and 0.167, respectively. While input size increased approximately tenfold, Spark work time increased only 1.35-fold versus 12.31-fold for the serial implementation. This is descriptive evidence of a narrowing relative overhead, not a demonstrated crossover or general scaling law. Preprocessing dominated Spark work time (12.47 and 16.64 s); mining took 4.19 and 6.65 s, and ranking/evaluation took 1.99 and 1.85 s. Spark startup added 5.46 and 7.13 s. Scheduling, serialization, shuffling, materialization and the shared physical host are plausible explanations, not individually isolated causal effects. The serial baseline is preferable at these tested sizes on this host. The task evidence and matching outputs nevertheless demonstrate the parallel mining method.
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{figures/runtime.pdf}
+\caption{Measured work time on one WSL host, excluding Spark startup and shutdown. Logarithmic vertical axis.}\label{fig:timing}
+\end{figure}
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{figures/accuracy.pdf}
+\caption{Full-catalog HR@10 for both recommendation methods; Spark and serial predictions agree.}\label{fig:accuracy}
+\end{figure}
+Figure~\ref{fig:accuracy} shows the absolute HR@10 gains of 9.65 and 17.85 percentage points for Markov over popularity. Separate screenshots of the Spark master, workers, completed jobs, stages and executors document a subsequent demonstration run; the reference timings are from the archived JSON and are not inferred from these screenshots.
+
+\section{Complementary DSASR Investigation}
+The earlier team study uses the dual-stream adaptive sequential recommender~\cite{dsasr}. Two causal Transformer streams model short- and long-term histories; a learned gate combines them using representations and user metadata. The extended architecture studies two modules. Relative temporal attention adds a learned scalar bias to attention logits for elapsed-time bucket
+\begin{equation} b_{jk}=\min(\lfloor\log(1+|t_j-t_k|/\tau)\rfloor,B-1).\end{equation}
+The context-aware sampler draws a negative item using smoothed context counts $p(i\mid c)\propto C(i,c)^{\alpha}$, where the context combines time-of-day and weekday/weekend. The other negative samples remain random. These enhancements address temporal intervals and competitive negative selection, respectively. The prior study tests C1 (DSASR baseline), C2 (CANS), C3 (temporal attention) and C4 (both).
+
+\begin{table}[t]
+\caption{Historical DSASR results in root repository CSVs (100 sampled candidates, not rerun in the course pipeline).}
+\centering\footnotesize
+\begin{tabular}{llrrr}\toprule
+Data & Config & HR@10 & NDCG@10 & MRR@10\\\midrule
+ML-100K & C1 & .7306 & .4531 & .3674\\
+ & C2 & .7306 & .4679 & .3859\\
+ & C3 & .7222 & .4468 & .3610\\
+ & C4 & .7349 & .4547 & .3676\\\midrule
+ML-1M & C1 & .8070 & .5935 & .5254\\
+ & C2 & .8033 & .5901 & .5224\\
+ & C3 & .8099 & .5910 & .5214\\
+ & C4 & .8053 & .5882 & .5193\\\midrule
+Beauty & C1 & .4314 & .2730 & .2242\\
+ & C2 & .4254 & .2725 & .2252\\
+ & C3 & .4266 & .2607 & .2095\\
+ & C4 & .4248 & .2720 & .2249\\\bottomrule\end{tabular}
+\end{table}
+
+The historical CSVs indicate that C2 improves ranking metrics on ML-100K, C3 gives the highest HR@10 on ML-1M, and the hybrid is not consistently superior. The ML-100K CSV under \texttt{src/} differs from the root copy; the root version is used because it matches the original manuscript, pending confirmation by the original experimenter. These are descriptive historical outputs, not newly validated results. No significance claim is made. The 100-candidate sampled protocol cannot be compared numerically with the full-catalog Markov experiment. The existing Spark ETL module is retained as an optional preprocessing path; it is not the basis for the distributed mining runtime comparison. DSASR is not claimed to have been trained in distributed mode.
+
+\section{Limitations and Conclusion}
+The transition method cannot capture long-term preferences, demographics or continuous time intervals. The data are moderate-sized benchmarks and the cluster configuration runs on one physical host. The distributed implementation still broadcasts the catalog and collects top-$K$ output, limiting very large catalogs and user populations. Per-user holdout also does not simulate a single global deployment cutoff. Runtime evidence is verified for the reference runs; a single measurement is sensitive to JVM and system variability. Historical neural results require provenance confirmation and separate evaluation.
+
+This work provides a reproducible comparison of simple sequential mining methods and a parallel implementation using Spark partitioning, keyed aggregation and joins. The observed accuracy results show the benefit of item transitions over popularity. The cluster reproduced identical predictions with two executors but did not outperform serial execution on either dataset. The retained DSASR experiments illustrate additional neural modeling choices without conflating sampled ranking quality with distributed execution efficiency.
+
+\balance
+\begin{thebibliography}{9}
+\bibitem{movielens} F. M. Harper and J. A. Konstan, ``The MovieLens datasets: History and context,'' \emph{ACM Trans. Interact. Intell. Syst.}, vol. 5, no. 4, 2015, doi: 10.1145/2827872.
+\bibitem{sasrec} W.-C. Kang and J. McAuley, ``Self-attentive sequential recommendation,'' in \emph{Proc. IEEE ICDM}, 2018, pp. 197--206.
+\bibitem{dsasr} ``Dual stream adaptive sequential recommendation,'' \emph{Discover Artificial Intelligence}, 2026, doi: \href{https://doi.org/10.1007/s44163-026-02282-0}{10.1007/s44163-026-02282-0}.
+\bibitem{spark} Apache Software Foundation, ``RDD programming guide,'' Apache Spark documentation, version 3.5.3. [Online]. Available: \url{https://spark.apache.org/docs/3.5.3/rdd-programming-guide.html}.
+\end{thebibliography}
+\end{document}
